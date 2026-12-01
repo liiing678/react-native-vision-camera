@@ -216,6 +216,9 @@ final class HybridCameraSession: HybridCameraSessionSpec {
       if self.session.isRunning {
         return
       }
+      guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+        throw RuntimeError.error(withMessage: "Cannot start CameraSession: Camera Permission has been revoked!")
+      }
       self.session.startRunning()
     }
   }

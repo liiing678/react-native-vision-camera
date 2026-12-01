@@ -12,6 +12,7 @@ import {
   type Recorder,
   useCameraDeviceExtensions,
   useCameraDevices,
+  useCameraPermission,
   useDepthOutput,
   useFrameOutput,
   usePhotoOutput,
@@ -38,6 +39,15 @@ export function CameraScreen() {
   const [enableFrameStream, setEnableFrameStream] = useState(false)
   const [enableDepthStream, setEnableDepthStream] = useState(false)
   const uiRotation = useAnimatedValue(0, { useNativeDriver: true })
+
+  const cameraPermission = useCameraPermission()
+
+  useEffect(() => {
+    if (!cameraPermission.hasPermission) {
+      console.log("Camera permission lost, navigating to PermissionsScreen")
+      navigation.navigate("Permissions")
+    }
+  }, [cameraPermission.hasPermission, navigation])
 
   const devices = useCameraDevices()
   const defaultDevice = devices[0]
