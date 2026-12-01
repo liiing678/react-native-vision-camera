@@ -15,6 +15,7 @@ import androidx.core.content.edit
 import com.facebook.react.bridge.ReactApplicationContext
 import com.margelo.nitro.NitroModules
 import com.margelo.nitro.camera.extensions.cameraIdOrNull
+import com.margelo.nitro.camera.extensions.deviceType
 import com.margelo.nitro.camera.extensions.getDefaultCamera
 import com.margelo.nitro.camera.extensions.mapToArray
 import com.margelo.nitro.camera.hybrids.inputs.HybridCameraDevice
@@ -115,11 +116,38 @@ class HybridCameraDeviceFactory(
   override fun getDefaultCamera(position: TargetCameraPosition): HybridCameraDeviceSpec? {
     try {
       val defaultCamera = cameraProvider.getDefaultCamera(position)
-      return HybridCameraDevice(defaultCamera)
+      val device = HybridCameraDevice(defaultCamera)
+
+      val summary = buildDeviceSummary(device)
+      Log.i(TAG, "getDefaultCamera(${position.name}) → id=${device.id} type=${device.type} physicalDevices=${device.physicalDevices.size} $summary")
+      return device
     } catch (e: Throwable) {
       Log.e(TAG, "No default ${position.name} Camera found!", e)
       return null
     }
+  }
+
+  private fun buildDeviceSummary(device: HybridCameraDeviceSpec): String {
+    val parts = mutableListOf<String>()
+
+    val photoSizes = device.getSupportedResolutions(OutputStreamType.PHOTO)
+    val maxPhoto = photoSizes.maxByOrNull { it.width * it.height }
+    if (maxPhoto != null) {
+      parts.add("photoMax=${maxPhoto.width}x${maxPhoto.height}")
+    }
+
+    val streamSizes = device.getSupportedResolutions(OutputStreamType.STREAM)
+    val maxStream = streamSizes.maxByOrNull { it.width * it.height }
+    if (maxStream != null) {
+      parts.add("streamMax=${maxStream.width}x${maxStream.height}")
+    }
+
+    if (device.isVirtualDevice && device.physicalDevices.isNotEmpty()) {
+      val physicalTypes = device.physicalDevices.map { (it as? HybridCameraDevice)?.type?.name ?: "?" }
+      parts.add("physicalTypes=[${physicalTypes.joinToString()}]")
+    }
+
+    return parts.joinToString(" ")
   }
 
   override fun dispose() {

@@ -16,8 +16,10 @@ import com.margelo.nitro.camera.HybridCameraControllerSpec
 import com.margelo.nitro.camera.HybridCameraSessionSpec
 import com.margelo.nitro.camera.InterruptionReason
 import com.margelo.nitro.camera.ListenerSubscription
+import com.margelo.nitro.camera.extensions.cameraIdOrNull
 import com.margelo.nitro.camera.extensions.getCameraInfo
 import com.margelo.nitro.camera.extensions.mapToArray
+import com.margelo.nitro.camera.public.NativeCameraDevice
 import com.margelo.nitro.camera.public.NativeCameraOutput
 import com.margelo.nitro.camera.session.ActiveCameraSession
 import com.margelo.nitro.camera.session.ActiveCameraSessionMulti
@@ -77,9 +79,14 @@ class HybridCameraSession(
           // Single Camera Session
           val connection = connections.single()
           val cameraInfo = connection.getCameraInfo(cameraProvider)
+          val device = cameraInfo.cameraIdOrNull ?: "unknown"
           val outputConfigurations = connection.outputs
           val config = ConstraintResolver.resolveConstraints(cameraInfo, outputConfigurations, connection.constraints)
-          Log.i(TAG, "Binding use-cases: ${config.sessionConfig.useCases}")
+
+          val useCaseNames = config.sessionConfig.useCases.map {
+            it.javaClass.simpleName
+          }
+          Log.i(TAG, "Selected device=$device useCases=$useCaseNames resolvedConfig=${config.resolvedConfig}")
 
           if (connection.onSessionConfigSelected != null) {
             // Notify JS callback that we resolved the constraints to a specific `config`
@@ -90,6 +97,13 @@ class HybridCameraSession(
           val camera = cameraProvider.bindToLifecycle(lifecycleOwner, cameraInfo.cameraSelector, config.sessionConfig)
           // Notify outputs that their use-cases are now attached to the Camera
           config.preparedUseCases.forEach { it.notifyAttached() }
+
+          val actualResolutions = config.preparedUseCases.joinToString(", ") { uc ->
+            val ri = uc.useCase.resolutionInfo
+            if (ri != null) "${uc.useCase.javaClass.simpleName}=${ri.resolution.width}x${ri.resolution.height}" else uc.useCase.javaClass.simpleName
+          }
+          Log.i(TAG, "Bound device=$device actualResolutions=[$actualResolutions]")
+
           activeSession = ActiveCameraSessionSingle(camera, this)
           applyInitialConfig(camera, connection.initialZoom, connection.initialExposureBias)
           val controller = HybridCameraController(camera)
@@ -120,10 +134,17 @@ class HybridCameraSession(
                 lifecycleOwner,
               )
             }
-          Log.i(TAG, "Binding configs: ${configs.joinToString { it.useCaseGroup.useCases.joinToString { it.name } }}")
+          Log.i(TAG, "Multi-cam devices=[${configs.joinToString { it.cameraSelector.toString().take(40) }}]")
           val concurrentCamera = cameraProvider.bindToLifecycle(configs)
           // Notify all outputs that their use-cases are now attached to the Camera
           allPreparedUseCases.forEach { it.notifyAttached() }
+
+          val multiResolutions = allPreparedUseCases.joinToString(", ") { uc ->
+            val ri = uc.useCase.resolutionInfo
+            if (ri != null) "${uc.useCase.javaClass.simpleName}=${ri.resolution.width}x${ri.resolution.height}" else uc.useCase.javaClass.simpleName
+          }
+          Log.i(TAG, "Bound multi-cam actualResolutions=[$multiResolutions]")
+
           activeSession = ActiveCameraSessionMulti(concurrentCamera, this)
           concurrentCamera.cameras.forEachIndexed { i, camera ->
             val connection = connections[i]
