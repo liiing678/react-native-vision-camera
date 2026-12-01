@@ -2,6 +2,7 @@ package com.margelo.nitro.camera.hybrids.outputs
 
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.resolutionselector.ResolutionSelector
+import android.view.OrientationEventListener
 import com.margelo.nitro.camera.CameraOrientation
 import com.margelo.nitro.camera.FrameDroppedReason
 import com.margelo.nitro.camera.FrameOutputOptions
@@ -20,6 +21,8 @@ import com.margelo.nitro.camera.extensions.surfaceRotation
 import com.margelo.nitro.camera.hybrids.HybridNativeThread
 import com.margelo.nitro.camera.hybrids.instances.HybridFrame
 import com.margelo.nitro.camera.public.NativeCameraOutput
+import com.margelo.nitro.NitroModules
+import com.facebook.react.bridge.ReactApplicationContext
 import com.margelo.nitro.camera.utils.IdentifiableExecutor
 
 class HybridFrameOutput(
@@ -33,7 +36,9 @@ class HybridFrameOutput(
   override var outputOrientation: CameraOrientation = CameraOrientation.UP
     set(value) {
       field = value
-      imageAnalysis?.targetRotation = value.surfaceRotation
+      if (orientationListener == null) {
+        imageAnalysis?.targetRotation = value.surfaceRotation
+      }
     }
   override val currentResolution: Size?
     get() = imageAnalysis?.resolutionInfo?.resolution?.toSize()
@@ -49,6 +54,20 @@ class HybridFrameOutput(
       field = value
       updateAnalyzer()
     }
+  private var orientationListener: OrientationEventListener? = null
+  private val context: ReactApplicationContext
+    get() = NitroModules.applicationContext ?: throw Error("No Context available!")
+
+  init {
+    orientationListener = object : OrientationEventListener(context) {
+      override fun onOrientationChanged(rotationDegrees: Int) {
+        if (rotationDegrees == ORIENTATION_UNKNOWN) return
+        val orientation = CameraOrientation.fromDegrees(rotationDegrees)
+        imageAnalysis?.targetRotation = orientation.surfaceRotation
+      }
+    }
+    orientationListener?.enable()
+  }
 
   override fun createUseCase(
     mirrorMode: MirrorMode,
@@ -140,6 +159,8 @@ class HybridFrameOutput(
 
   override fun dispose() {
     super.dispose()
+    orientationListener?.disable()
+    orientationListener = null
     imageAnalysis?.clearAnalyzer()
   }
 }

@@ -11,6 +11,7 @@ import NitroModules
 
 final class HybridCameraPhotoOutput: HybridCameraPhotoOutputSpec, NativeCameraOutput {
   private let options: PhotoOutputOptions
+  private let orientationManager = HybridInterfaceOrientationManager()
   let mediaType: MediaType = .video
   let requiresAudioInput: Bool = false
   // TODO: If depth data delivery is configured, we probably should return `true` here
@@ -28,7 +29,8 @@ final class HybridCameraPhotoOutput: HybridCameraPhotoOutputSpec, NativeCameraOu
     didSet {
       guard let connection = output.connection(with: .video) else { return }
       // TODO: Should we apply that within the CameraSession's DispatchQueue? Batch it?
-      try? connection.setOrientation(outputOrientation)
+      let effectiveOrientation = orientationManager.currentOrientation ?? value
+      try? connection.setOrientation(effectiveOrientation)
     }
   }
   var currentResolution: Size? {
@@ -69,17 +71,30 @@ final class HybridCameraPhotoOutput: HybridCameraPhotoOutputSpec, NativeCameraOu
       output.isCameraSensorOrientationCompensationEnabled = false
     }
 
+    orientationManager.startOrientationUpdates { [weak self] orientation in
+      guard let self, let connection = self.output.connection(with: .video) else { return }
+      try? connection.setOrientation(orientation)
+    }
+
     // Prepare the default Photo Settings to make the pipeline ready - some things (like flashMode)
     // might change on a per-capture basis, but containerFormat and preview size is already known
     // and can be prepared already.
     try? prepareDefaultPhotoSettings()
   }
 
+  deinit {
+    orientationManager.stopOrientationUpdates()
+  }
+
   func configure(config: OutputConfiguration) {
     guard let connection = output.connection(with: .video) else {
       return
     }
-    try? connection.setOrientation(outputOrientation)
+    if let orientation = orientationManager.currentOrientation {
+      try? connection.setOrientation(orientation)
+    } else {
+      try? connection.setOrientation(outputOrientation)
+    }
     try? connection.setMirrorMode(config.mirrorMode)
 
     if #available(iOS 16.0, *) {

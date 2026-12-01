@@ -288,12 +288,15 @@ export function useCamera({
   const orientationSourceOrUndefined =
     orientationSource === 'custom' ? undefined : orientationSource
   const orientation = useOrientation(orientationSourceOrUndefined)
-  useEffect(() => {
-    if (orientation == null) return
+
+  // Apply orientation synchronously during render (not in useEffect) so all
+  // outputs receive the same orientation atomically, avoiding race conditions
+  // during rapid landscape/portrait switching where useEffect may fire late.
+  if (orientation != null) {
     for (const output of outputs) {
       output.outputOrientation = orientation
     }
-  }, [orientation, outputs])
+  }
 
   // 2.1. Call onUIRotationChanged listener
   const interfaceOrientation = useOrientation(

@@ -3,6 +3,7 @@ package com.margelo.nitro.camera.hybrids.outputs
 import android.media.MediaActionSound
 import android.os.SystemClock
 import android.util.Log
+import android.view.OrientationEventListener
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -29,6 +30,8 @@ import com.margelo.nitro.camera.extensions.fileExtension
 import com.margelo.nitro.camera.extensions.fromSurfaceRotation
 import com.margelo.nitro.camera.extensions.sortedByClosestTo
 import com.margelo.nitro.camera.extensions.surfaceRotation
+import com.margelo.nitro.NitroModules
+import com.facebook.react.bridge.ReactApplicationContext
 import com.margelo.nitro.camera.hybrids.instances.HybridPhoto
 import com.margelo.nitro.camera.public.NativeCameraOutput
 import com.margelo.nitro.camera.public.NativeLocation
@@ -49,7 +52,10 @@ class HybridPhotoOutput(
   override var outputOrientation: CameraOrientation = CameraOrientation.UP
     set(value) {
       field = value
-      imageCapture?.targetRotation = value.surfaceRotation
+      // Native orientation listener takes precedence if active
+      if (orientationListener == null) {
+        imageCapture?.targetRotation = value.surfaceRotation
+      }
     }
   override val currentResolution: Size?
     get() = imageCapture?.resolutionInfo?.resolution?.toSize()
@@ -58,12 +64,26 @@ class HybridPhotoOutput(
   private var imageCapture: ImageCapture? = null
   private val shutterSound = MediaActionSound()
   override var mirrorMode: MirrorMode = MirrorMode.AUTO
+  private var orientationListener: OrientationEventListener? = null
+  private val context: ReactApplicationContext
+    get() = NitroModules.applicationContext ?: throw Error("No Context available!")
 
   init {
     // pre-load the shutter sound
     coroutineScope.launch {
       shutterSound.load(MediaActionSound.SHUTTER_CLICK)
     }
+    // Start native orientation updates so the photo output tracks orientation
+    // independently from the JS bridge, eliminating race conditions during
+    // rapid landscape/portrait switching.
+    orientationListener = object : OrientationEventListener(context) {
+      override fun onOrientationChanged(rotationDegrees: Int) {
+        if (rotationDegrees == ORIENTATION_UNKNOWN) return
+        val orientation = CameraOrientation.fromDegrees(rotationDegrees)
+        imageCapture?.targetRotation = orientation.surfaceRotation
+      }
+    }
+    orientationListener?.enable()
   }
 
   private fun isProcessedFormat(format: @ImageCapture.OutputFormat Int): Boolean {
@@ -305,5 +325,11 @@ class HybridPhotoOutput(
 
   override fun prepareSettings(settings: Array<CapturePhotoSettings>): Promise<Unit> {
     return Promise.resolved()
+  }
+
+  override fun dispose() {
+    orientationListener?.disable()
+    orientationListener = null
+    super.dispose()
   }
 }

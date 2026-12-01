@@ -14,6 +14,7 @@ final class HybridCameraFrameOutput: HybridCameraFrameOutputSpec, NativeCameraOu
   private let queueSpecificKey = DispatchSpecificKey<Void>()
   private var mirrorMode: MirrorMode = .auto
   private let options: FrameOutputOptions
+  private let orientationManager = HybridInterfaceOrientationManager()
   let mediaType: MediaType = .video
   let requiresAudioInput: Bool = false
   let requiresDepthFormat: Bool = false
@@ -25,8 +26,8 @@ final class HybridCameraFrameOutput: HybridCameraFrameOutputSpec, NativeCameraOu
     didSet {
       guard let connection = output.connection(with: .video) else { return }
       if options.enablePhysicalBufferRotation {
-        // TODO: Should we apply that within the CameraSession's DispatchQueue? Batch it?
-        try? connection.setOrientation(outputOrientation)
+        let effectiveOrientation = orientationManager.currentOrientation ?? value
+        try? connection.setOrientation(effectiveOrientation)
       }
     }
   }
@@ -66,6 +67,18 @@ final class HybridCameraFrameOutput: HybridCameraFrameOutputSpec, NativeCameraOu
       // of preview-related outputs to make preview appear faster.
       output.isDeferredStartEnabled = options.allowDeferredStart
     }
+
+    // Start native orientation updates so frame output tracks orientation
+    // independently from the JS bridge, eliminating race conditions during
+    // rapid landscape/portrait switching.
+    orientationManager.startOrientationUpdates { [weak self] orientation in
+      guard let self else { return }
+      guard let connection = self.output.connection(with: .video) else { return }
+      if self.options.enablePhysicalBufferRotation {
+        try? connection.setOrientation(orientation)
+      }
+    }
+
     // TODO: Add a flag called `allowBufferResizing` and probably get rid of `enablePreviewSizedOutputBuffers`
     //       If `allowBufferResizing` is true, we can set `.videoSettings`/dimensions here to `options.targetResolution`
     //       and `targetResolution` to `.any` (to not participate in resolution negotiations).
@@ -80,6 +93,10 @@ final class HybridCameraFrameOutput: HybridCameraFrameOutputSpec, NativeCameraOu
     }
   }
 
+  deinit {
+    orientationManager.stopOrientationUpdates()
+  }
+
   func configure(config: OutputConfiguration) {
     // TODO: Somehow attach this to `connection`, so we dont have race conditions
     //       where we read `self.mirrorMode` for an old Frame in `getMediaSampleMetadata`
@@ -90,7 +107,11 @@ final class HybridCameraFrameOutput: HybridCameraFrameOutputSpec, NativeCameraOu
     }
     if options.enablePhysicalBufferRotation {
       // Pipeline should physically rotate buffers on the `connection`
-      try? connection.setOrientation(outputOrientation)
+      if let orientation = orientationManager.currentOrientation {
+        try? connection.setOrientation(orientation)
+      } else {
+        try? connection.setOrientation(outputOrientation)
+      }
       try? connection.setMirrorMode(config.mirrorMode)
     }
     if options.enableCameraMatrixDelivery {

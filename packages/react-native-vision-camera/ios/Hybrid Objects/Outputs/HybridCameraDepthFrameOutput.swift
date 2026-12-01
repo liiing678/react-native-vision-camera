@@ -14,6 +14,7 @@ final class HybridCameraDepthFrameOutput: HybridCameraDepthFrameOutputSpec, Nati
   private let queueSpecificKey = DispatchSpecificKey<Void>()
   private let options: DepthFrameOutputOptions
   private var mirrorMode: MirrorMode = .auto
+  private let orientationManager = HybridInterfaceOrientationManager()
   let mediaType: MediaType = .depth
   let requiresAudioInput: Bool = false
   let requiresDepthFormat: Bool = true
@@ -26,8 +27,8 @@ final class HybridCameraDepthFrameOutput: HybridCameraDepthFrameOutputSpec, Nati
     didSet {
       guard let connection = output.connection(with: .depthData) else { return }
       if options.enablePhysicalBufferRotation {
-        // TODO: Should we apply that within the CameraSession's DispatchQueue? Batch it?
-        try? connection.setOrientation(outputOrientation)
+        let effectiveOrientation = orientationManager.currentOrientation ?? value
+        try? connection.setOrientation(effectiveOrientation)
       }
     }
   }
@@ -64,6 +65,18 @@ final class HybridCameraDepthFrameOutput: HybridCameraDepthFrameOutputSpec, Nati
       // of preview-related outputs to make preview appear faster.
       output.isDeferredStartEnabled = options.allowDeferredStart
     }
+
+    orientationManager.startOrientationUpdates { [weak self] orientation in
+      guard let self else { return }
+      guard let connection = self.output.connection(with: .depthData) else { return }
+      if self.options.enablePhysicalBufferRotation {
+        try? connection.setOrientation(orientation)
+      }
+    }
+  }
+
+  deinit {
+    orientationManager.stopOrientationUpdates()
   }
 
   func configure(config: OutputConfiguration) {
@@ -76,7 +89,11 @@ final class HybridCameraDepthFrameOutput: HybridCameraDepthFrameOutputSpec, Nati
     }
     if options.enablePhysicalBufferRotation {
       // Pipeline should physically rotate buffers on the `connection`
-      try? connection.setOrientation(outputOrientation)
+      if let orientation = orientationManager.currentOrientation {
+        try? connection.setOrientation(orientation)
+      } else {
+        try? connection.setOrientation(outputOrientation)
+      }
       try? connection.setMirrorMode(config.mirrorMode)
     }
   }
