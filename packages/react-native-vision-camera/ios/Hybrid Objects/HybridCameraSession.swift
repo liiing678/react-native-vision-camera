@@ -16,6 +16,10 @@ final class HybridCameraSession: HybridCameraSessionSpec {
     attributes: [],
     autoreleaseFrequency: .inherit,
     target: nil)
+  private var wasRunningBeforeInterruption: Bool = false
+  private var didExplicitlyStop: Bool = false
+  private var interruptionSubscription: ListenerSubscription?
+  private var interruptionEndedSubscription: ListenerSubscription?
 
   init(enableMultiCam: Bool) {
     if enableMultiCam {
@@ -27,6 +31,32 @@ final class HybridCameraSession: HybridCameraSessionSpec {
     // session's preset-based format selection upfront.
     self.session.sessionPreset = .inputPriority
     super.init()
+    self.setupInterruptionHandling()
+  }
+
+  deinit {
+    interruptionSubscription?.remove()
+    interruptionEndedSubscription?.remove()
+  }
+
+  private func setupInterruptionHandling() {
+    self.interruptionSubscription = self.session.addListener(
+      for: AVCaptureSession.wasInterruptedNotification
+    ) { [weak self] notification in
+      guard let self else { return }
+      self.didExplicitlyStop = false
+      logger.info("CameraSession interrupted. wasRunning=\(self.wasRunningBeforeInterruption)")
+    }
+    self.interruptionEndedSubscription = self.session.addListener(
+      for: AVCaptureSession.interruptionEndedNotification
+    ) { [weak self] _ in
+      guard let self else { return }
+      logger.info("CameraSession interruption ended. wasRunningBefore=\(self.wasRunningBeforeInterruption), didExplicitlyStop=\(self.didExplicitlyStop)")
+      if self.wasRunningBeforeInterruption && !self.didExplicitlyStop && !self.session.isRunning {
+        logger.info("CameraSession auto-restarting after interruption...")
+        self.session.startRunning()
+      }
+    }
   }
 
   var isRunning: Bool {
@@ -213,6 +243,8 @@ final class HybridCameraSession: HybridCameraSessionSpec {
   // pragma MARK: Start/Stop
   func start() -> Promise<Void> {
     return Promise.parallel(Self.queue) {
+      self.wasRunningBeforeInterruption = true
+      self.didExplicitlyStop = false
       if self.session.isRunning {
         return
       }
@@ -222,6 +254,8 @@ final class HybridCameraSession: HybridCameraSessionSpec {
 
   func stop() -> Promise<Void> {
     return Promise.parallel(Self.queue) {
+      self.wasRunningBeforeInterruption = false
+      self.didExplicitlyStop = true
       if !self.session.isRunning {
         return
       }

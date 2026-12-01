@@ -18,6 +18,8 @@ final class HybridBarcodeScannerOutput: HybridCameraOutputSpec, NativeCameraOutp
   private var isScanning = false
   private var delegate: BarcodeScannerDelegate? = nil
   private let queue: DispatchQueue
+  private var generation: UInt64 = 0
+  private let generationLock = NSLock()
   let output: AVCaptureVideoDataOutput
   let requiresAudioInput: Bool = false
   let requiresDepthFormat: Bool = false
@@ -60,6 +62,13 @@ final class HybridBarcodeScannerOutput: HybridCameraOutputSpec, NativeCameraOutp
   private func scan(_ buffer: CMSampleBuffer) {
     if isScanning { return }
 
+    // Capture the generation at the start of processing.
+    // If the session is reconfigured while MLKit is scanning,
+    // the callback will be dropped silently.
+    generationLock.lock()
+    let scanGeneration = self.generation
+    generationLock.unlock()
+
     // prepare MLImage
     isScanning = true
     guard let image = MLImage(sampleBuffer: buffer) else {
@@ -72,6 +81,15 @@ final class HybridBarcodeScannerOutput: HybridCameraOutputSpec, NativeCameraOutp
     scanner.process(image) { [weak self] barcodes, error in
       guard let self else { return }
       self.isScanning = false
+
+      // Drop results if the session was reconfigured during the scan
+      self.generationLock.lock()
+      let currentGeneration = self.generation
+      self.generationLock.unlock()
+      guard scanGeneration == currentGeneration else {
+        return
+      }
+
       if let barcodes {
         // scanned x barcodes!
         let hybridBarcodes: [any HybridBarcodeSpec] = barcodes.map { HybridBarcode(barcode: $0) }
@@ -85,6 +103,10 @@ final class HybridBarcodeScannerOutput: HybridCameraOutputSpec, NativeCameraOutp
   }
 
   func configure(config: OutputConfiguration) {
+    // Invalidate any in-flight scans from the previous session configuration
+    generationLock.lock()
+    generation &+= 1
+    generationLock.unlock()
     guard let connection = self.output.connection(with: .video) else {
       return
     }

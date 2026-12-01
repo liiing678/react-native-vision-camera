@@ -475,4 +475,190 @@ describe('VisionCamera - Session', () => {
       await session.configure([])
     }
   })
+
+  it('survives pause → switch device → resume → pause cycle without stale callbacks', async () => {
+    const backDevice = factory.getDefaultCamera('back')
+    const frontDevice = factory.getDefaultCamera('front')
+    assert.exists(backDevice, 'no back camera')
+    assert.exists(frontDevice, 'no front camera')
+
+    const session = await VisionCamera.createCameraSession(false)
+    const photoOutput = VisionCamera.createPhotoOutput({
+      targetResolution: CommonResolutions.HD_4_3,
+      containerFormat: 'jpeg',
+      quality: 0.8,
+      qualityPrioritization: 'balanced',
+    })
+
+    // Track listener invocations across all cycles
+    let startedCount = 0
+    let stoppedCount = 0
+    const startSub = session.addOnStartedListener(() => {
+      startedCount++
+    })
+    const stopSub = session.addOnStoppedListener(() => {
+      stoppedCount++
+    })
+    const errorSub = session.addOnErrorListener((error) => {
+      throw new Error(`Unexpected session error: ${error}`)
+    })
+
+    try {
+      // --- Cycle 1: configure + start + stop (baseline pause) ---
+      const started1 = deferred()
+      const stopped1 = deferred()
+      const cycle1StartSub = session.addOnStartedListener(started1.resolve)
+      const cycle1StopSub = session.addOnStoppedListener(stopped1.resolve)
+
+      await session.configure([
+        {
+          input: backDevice,
+          outputs: [{ output: photoOutput, mirrorMode: 'auto' }],
+          constraints: [],
+        },
+      ])
+
+      expect(session.isRunning).toBe(false)
+      await session.start()
+      await withTimeout(started1.promise, 10_000, 'cycle 1 start')
+      expect(session.isRunning).toBe(true)
+
+      cycle1StartSub.remove()
+
+      // Simulate background pause: explicit stop
+      await session.stop()
+      await withTimeout(stopped1.promise, 10_000, 'cycle 1 stop')
+      expect(session.isRunning).toBe(false)
+
+      cycle1StopSub.remove()
+
+      // --- Cycle 1 → 2: switch device while paused, then resume ---
+      const started2 = deferred()
+      const stopped2 = deferred()
+      const cycle2StartSub = session.addOnStartedListener(started2.resolve)
+      const cycle2StopSub = session.addOnStoppedListener(stopped2.resolve)
+
+      // Reconfigure with different device (simulates camera switch during background)
+      const reconfiguredControllers = await session.configure([
+        {
+          input: frontDevice,
+          outputs: [{ output: photoOutput, mirrorMode: 'auto' }],
+          constraints: [],
+        },
+      ])
+      expect(reconfiguredControllers).toHaveLength(1)
+      expect(reconfiguredControllers[0]).toHaveProperty(
+        'device.position',
+        'front',
+      )
+      expect(session.isRunning).toBe(false)
+
+      // Resume (simulates foreground)
+      await session.start()
+      await withTimeout(started2.promise, 10_000, 'cycle 2 start')
+      expect(session.isRunning).toBe(true)
+
+      cycle2StartSub.remove()
+
+      // --- Cycle 2: second pause (simulates second background) ---
+      await session.stop()
+      await withTimeout(stopped2.promise, 10_000, 'cycle 2 stop')
+      expect(session.isRunning).toBe(false)
+
+      cycle2StopSub.remove()
+
+      // --- Assertions ---
+      // onStarted and onStopped should fire exactly once per start/stop cycle
+      expect(startedCount).toBe(2)
+      expect(stoppedCount).toBe(2)
+    } finally {
+      startSub.remove()
+      stopSub.remove()
+      errorSub.remove()
+      await session.stop()
+    }
+  })
+
+  it('handles rapid device switch during stopped session without leaked listeners', async () => {
+    const backDevice = factory.getDefaultCamera('back')
+    const frontDevice = factory.getDefaultCamera('front')
+    assert.exists(backDevice, 'no back camera')
+    assert.exists(frontDevice, 'no front camera')
+
+    const session = await VisionCamera.createCameraSession(false)
+    const photoOutput = VisionCamera.createPhotoOutput({
+      targetResolution: CommonResolutions.HD_4_3,
+      containerFormat: 'jpeg',
+      quality: 0.8,
+      qualityPrioritization: 'balanced',
+    })
+
+    let startedCount = 0
+    let stoppedCount = 0
+    const startSub = session.addOnStartedListener(() => {
+      startedCount++
+    })
+    const stopSub = session.addOnStoppedListener(() => {
+      stoppedCount++
+    })
+
+    try {
+      // Configure with back camera while session is stopped
+      let controllers = await session.configure([
+        {
+          input: backDevice,
+          outputs: [{ output: photoOutput, mirrorMode: 'auto' }],
+          constraints: [],
+        },
+      ])
+      expect(controllers).toHaveLength(1)
+      expect(controllers[0]).toHaveProperty('device.position', 'back')
+
+      // Rapid switch to front without starting
+      controllers = await session.configure([
+        {
+          input: frontDevice,
+          outputs: [{ output: photoOutput, mirrorMode: 'auto' }],
+          constraints: [],
+        },
+      ])
+      expect(controllers).toHaveLength(1)
+      expect(controllers[0]).toHaveProperty('device.position', 'front')
+
+      // Rapid switch back to back
+      controllers = await session.configure([
+        {
+          input: backDevice,
+          outputs: [{ output: photoOutput, mirrorMode: 'auto' }],
+          constraints: [],
+        },
+      ])
+      expect(controllers).toHaveLength(1)
+      expect(controllers[0]).toHaveProperty('device.position', 'back')
+
+      // Now start — should work correctly
+      const started = deferred()
+      const cycleSub = session.addOnStartedListener(started.resolve)
+      await session.start()
+      await withTimeout(started.promise, 10_000, 'start after rapid switches')
+      expect(session.isRunning).toBe(true)
+
+      cycleSub.remove()
+
+      const stopped = deferred()
+      const stopCycleSub = session.addOnStoppedListener(stopped.resolve)
+      await session.stop()
+      await withTimeout(stopped.promise, 10_000, 'stop after rapid switches')
+      expect(session.isRunning).toBe(false)
+
+      stopCycleSub.remove()
+
+      expect(startedCount).toBe(1)
+      expect(stoppedCount).toBe(1)
+    } finally {
+      startSub.remove()
+      stopSub.remove()
+      await session.stop()
+    }
+  })
 })

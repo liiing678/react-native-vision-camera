@@ -20,6 +20,7 @@ import com.margelo.nitro.camera.extensions.surfaceRotation
 import com.margelo.nitro.camera.public.NativeCameraOutput
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class HybridBarcodeScannerOutput(
   private val options: BarcodeScannerOutputOptions,
@@ -40,6 +41,7 @@ class HybridBarcodeScannerOutput(
   private val executor = Executors.newSingleThreadExecutor()
   private val scanner = BarcodeScanning.getClient(options.toMLBarcodeScannerOptions())
   private var isBusy = AtomicBoolean(false)
+  private val generation = AtomicLong(0)
   private val recommendedResolutionForBarcodeScanning = Size(1280, 720)
 
   override fun createUseCase(
@@ -67,6 +69,8 @@ class HybridBarcodeScannerOutput(
         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
         .build()
     return NativeCameraOutput.PreparedUseCase(imageAnalysis, {
+      // Invalidate any in-flight scans from the previous session configuration
+      generation.incrementAndGet()
       this.imageAnalysis = imageAnalysis
       imageAnalysis.setAnalyzer(executor, this)
     })
@@ -81,6 +85,11 @@ class HybridBarcodeScannerOutput(
   @OptIn(ExperimentalGetImage::class)
   override fun analyze(imageProxy: ImageProxy) {
     try {
+      // Capture the generation at the start of processing.
+      // If the session is reconfigured while MLKit is scanning,
+      // the callback will be dropped silently.
+      val scanGeneration = generation.get()
+
       if (!isBusy.compareAndSet(false, true)) {
         // pipeline is busy. close image & return
         imageProxy.close()
@@ -96,12 +105,16 @@ class HybridBarcodeScannerOutput(
       scanner
         .process(inputImage)
         .addOnSuccessListener { barcodes ->
+          // Drop results if the session was reconfigured during the scan
+          if (generation.get() != scanGeneration) return@addOnSuccessListener
           val hybridBarcodes =
             barcodes
               .map { HybridBarcode(it) }
               .toTypedArray<HybridBarcodeSpec>()
           options.onBarcodeScanned(hybridBarcodes)
         }.addOnFailureListener { error ->
+          // Drop errors from stale sessions too
+          if (generation.get() != scanGeneration) return@addOnFailureListener
           options.onError(error)
         }.addOnCompleteListener {
           imageProxy.close()
