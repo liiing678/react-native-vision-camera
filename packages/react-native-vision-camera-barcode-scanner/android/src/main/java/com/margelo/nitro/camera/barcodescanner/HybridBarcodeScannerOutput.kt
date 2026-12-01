@@ -8,6 +8,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
+import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.margelo.nitro.camera.CameraOrientation
@@ -38,8 +39,9 @@ class HybridBarcodeScannerOutput(
   override val mirrorMode: MirrorMode = MirrorMode.AUTO
   private var imageAnalysis: ImageAnalysis? = null
   private val executor = Executors.newSingleThreadExecutor()
-  private val scanner = BarcodeScanning.getClient(options.toMLBarcodeScannerOptions())
+  private var scanner: BarcodeScanner = BarcodeScanning.getClient(options.toMLBarcodeScannerOptions())
   private var isBusy = AtomicBoolean(false)
+  private var disposed = AtomicBoolean(false)
   private val recommendedResolutionForBarcodeScanning = Size(1280, 720)
 
   override fun createUseCase(
@@ -74,7 +76,9 @@ class HybridBarcodeScannerOutput(
 
   override fun dispose() {
     super.dispose()
+    disposed.set(true)
     scanner.close()
+    isBusy.set(false)
     executor.close()
   }
 
@@ -82,7 +86,12 @@ class HybridBarcodeScannerOutput(
   override fun analyze(imageProxy: ImageProxy) {
     try {
       if (!isBusy.compareAndSet(false, true)) {
-        // pipeline is busy. close image & return
+        imageProxy.close()
+        return
+      }
+
+      if (disposed.get()) {
+        isBusy.set(false)
         imageProxy.close()
         return
       }
@@ -96,13 +105,18 @@ class HybridBarcodeScannerOutput(
       scanner
         .process(inputImage)
         .addOnSuccessListener { barcodes ->
-          val hybridBarcodes =
-            barcodes
-              .map { HybridBarcode(it) }
-              .toTypedArray<HybridBarcodeSpec>()
-          options.onBarcodeScanned(hybridBarcodes)
+          if (!disposed.get() && barcodes.isNotEmpty()) {
+            val hybridBarcodes =
+              barcodes
+                .map { HybridBarcode(it) }
+                .toTypedArray<HybridBarcodeSpec>()
+            options.onBarcodeScanned(hybridBarcodes)
+          }
         }.addOnFailureListener { error ->
-          options.onError(error)
+          if (!disposed.get()) {
+            isBusy.set(false)
+            options.onError(error)
+          }
         }.addOnCompleteListener {
           imageProxy.close()
           isBusy.set(false)
@@ -110,7 +124,9 @@ class HybridBarcodeScannerOutput(
     } catch (error: Throwable) {
       imageProxy.close()
       isBusy.set(false)
-      options.onError(error)
+      if (!disposed.get()) {
+        options.onError(error)
+      }
     }
   }
 }

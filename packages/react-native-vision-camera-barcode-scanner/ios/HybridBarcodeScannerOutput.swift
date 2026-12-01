@@ -16,6 +16,7 @@ final class HybridBarcodeScannerOutput: HybridCameraOutputSpec, NativeCameraOutp
   private let onBarcodeScanned: (_ barcodes: [any HybridBarcodeSpec]) -> Void
   private let onError: (_ error: Error) -> Void
   private var isScanning = false
+  private var disposed = false
   private var delegate: BarcodeScannerDelegate? = nil
   private let queue: DispatchQueue
   let output: AVCaptureVideoDataOutput
@@ -57,22 +58,29 @@ final class HybridBarcodeScannerOutput: HybridCameraOutputSpec, NativeCameraOutp
     }
   }
 
+  deinit {
+    disposed = true
+    isScanning = false
+  }
+
   private func scan(_ buffer: CMSampleBuffer) {
-    if isScanning { return }
+    if isScanning || disposed { return }
 
     // prepare MLImage
     isScanning = true
     guard let image = MLImage(sampleBuffer: buffer) else {
       isScanning = false
-      onError(RuntimeError.error(withMessage: "Failed to convert CMSampleBuffer to MLImage!"))
+      if !disposed {
+        onError(RuntimeError.error(withMessage: "Failed to convert CMSampleBuffer to MLImage!"))
+      }
       return
     }
     image.orientation = outputOrientation.toUIImageOrientation()
     // start scanning
     scanner.process(image) { [weak self] barcodes, error in
-      guard let self else { return }
+      guard let self, !self.disposed else { return }
       self.isScanning = false
-      if let barcodes {
+      if let barcodes, !barcodes.isEmpty {
         // scanned x barcodes!
         let hybridBarcodes: [any HybridBarcodeSpec] = barcodes.map { HybridBarcode(barcode: $0) }
         self.onBarcodeScanned(hybridBarcodes)
